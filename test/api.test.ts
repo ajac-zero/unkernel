@@ -689,7 +689,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 	};
 
 	for (const { worker, name } of MODES) describe(`direct networking, vsock and shm, one kernel (${name})`, { concurrency: 1 }, () => {
-		const net = worker ? { kind: "net" as const, backend: { kind: "direct" as const }, hostLoopback: true } : new NetStack({ backend: directBackend(), hostLoopback: true });
+		const net = worker ? { kind: "net" as const, backend: { kind: "direct" as const, egress: "open" as const }, hostLoopback: true } : new NetStack({ backend: directBackend({ egress: "open" }), hostLoopback: true });
 		const k = sharedKernel(() => ({
 			worker, log: () => {}, net,
 			// vsock: a small window (16 times smaller than the transfers) so the credit runs out over and over.
@@ -1948,7 +1948,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
 		t.after(() => http.close());
 		const port = (http.address() as AddressInfo).port;
-		const net = () => new NetStack({ backend: directBackend(), hostLoopback: true });
+		const net = () => new NetStack({ backend: directBackend({ egress: "open" }), hostLoopback: true });
 		const vm = await boot(t, { log: () => {}, net: net() });
 		assert.ok(vm instanceof sdk.KernelInstance);
 		const a = screen(vm);

@@ -1763,9 +1763,26 @@ parts that are easy to get wrong.
   so does UDP with no `udp` or to the subnet. Datagrams from the host may
   exceed the MTU (kwnet takes any frame); the guest's may not (no IP
   fragments).
-- `directBackend()` (Node only, the CLI's default) uses host sockets (a
-  connected `dgram` socket per UDP flow) and `dns.lookup`. With
-  `hostLoopback`, 10.0.2.2 goes to the host's 127.0.0.1.
+- `directBackend()` (Node only) uses host sockets (a connected `dgram`
+  socket per UDP flow) and `dns.lookup`. With `hostLoopback`, 10.0.2.2 goes
+  to the host's 127.0.0.1.
+- Egress (`net-egress.ts`, `egressBackend(inner, policy)`; `directBackend({
+  egress })`, the net spec's `egress`): the default `"public"` refuses
+  every non-public destination (IPv4 and IPv6: private, shared, loopback,
+  link-local and metadata, documentation, benchmarking, multicast,
+  reserved, and IPv6 forms that carry such an IPv4: mapped, compatible,
+  NAT64, 6to4, Teredo) at connect, UDP and ping time and drops them from DNS
+  answers, so a connect goes only to an address that passed, as a literal
+  (the guest connects by address, so there is no second resolution to
+  rebind, and a redirect is a new connect). `{ hosts, cidrs, ports }` is an
+  allowlist (default deny): a name outside `hosts` is NXDOMAIN, an answer
+  is kept if public or in `cidrs`, and a connect needs a listed port and an
+  address in `cidrs` or answered for a listed name in the last 10 minutes
+  (a public address another name shares passes too). `"open"` is no check
+  (the CLI uses it, `hostLoopback` with it reaches the host). Not covered:
+  `wispBackend()` (its server resolves names), `fetchRoutes()` (the host's
+  `fetch()` follows the configured base's redirects), and the host's own
+  firewall (this is not one). `test/net-egress.test.ts` boots guests.
 - `wispBackend()` multiplexes connections and UDP flows (stream type 2,
   one DATA packet per datagram, no credit; dropped while the WebSocket
   buffers more than 1 MiB) over one WebSocket to a Wisp v1 server. The
@@ -1809,7 +1826,7 @@ parts that are easy to get wrong.
   takes the string form as `routes` (`buildNet()`). The page routes
   `deb.debian.org` to a CORS mirror (`web/src/config.ts` DEFAULT_ROUTES,
   `?routes=0` turns it off).
-- Not implemented: IPv6, IP fragments, ICMP other than echo, SACK,
+- Not implemented: guest IPv6, IP fragments, ICMP other than echo, SACK,
   timestamps and inbound connections and datagrams. A raw-Ethernet
   relay backend is not useful: v86's relay gave DHCP but no upstream DNS
   or TCP.

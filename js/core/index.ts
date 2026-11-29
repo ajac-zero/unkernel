@@ -11,6 +11,8 @@ export type { BlockDevice, BlockStats, CowDiskOptions, CowDiskStats, DiskBase, D
 export { KWSPARSE_MAGIC, decodeKwsparse, encodeKwsparse, gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseHeader, readKwsparse } from "./kwsparse.ts";
 export type { KwsparseImage } from "./kwsparse.ts";
 export { NetStack, ip4, ip4str } from "./net.ts";
+export { egressBackend, isPublicIp } from "./net-egress.ts";
+export type { EgressAllow, EgressPolicy } from "./net-egress.ts";
 export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats } from "./net.ts";
 export { wispBackend } from "./net-wisp.ts";
 export type { WispBackend, WispBackendOptions } from "./net-wisp.ts";

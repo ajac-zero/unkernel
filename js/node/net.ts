@@ -2,17 +2,24 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // NetStack backend for Node: real TCP and UDP sockets and the host resolver.
 //
-// The guest reaches whatever this machine can reach, as this process. Use
-// it with `new NetStack({ backend: directBackend(), hostLoopback: true })`
-// to also let TCP and UDP to the gateway (10.0.2.2) reach 127.0.0.1.
+// By default the guest reaches only public addresses (core/net-egress.ts):
+// not loopback, private ranges, link-local or cloud metadata. With
+// `directBackend({ egress: "open" })` it reaches whatever this machine can,
+// as this process; use that with `new NetStack({ backend, hostLoopback: true })`
+// to let TCP and UDP to the gateway (10.0.2.2) reach 127.0.0.1.
 import net from "node:net";
 import dgram from "node:dgram";
 import dns from "node:dns";
 import { UDP_QUEUE, type NetBackend } from "../core/net.ts";
+import { egressBackend, type EgressPolicy } from "../core/net-egress.ts";
 
 const CONNECT_TIMEOUT_MS = 20000;
 
-export function directBackend(): NetBackend {
+export function directBackend(opts: { egress?: EgressPolicy; log?: (msg: string) => void } = {}): NetBackend {
+	return egressBackend(socketBackend(), opts.egress ?? "public", opts.log);
+}
+
+function socketBackend(): NetBackend {
 	const sockets = new Set<net.Socket>();
 	const udps = new Set<() => void>();   // each open UDP flow's drop()
 	return {

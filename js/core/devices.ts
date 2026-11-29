@@ -29,6 +29,7 @@
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend } from "./net.ts";
+import type { EgressPolicy } from "./net-egress.ts";
 import { fetchRoutes } from "./net-fetch.ts";
 import { wispBackend } from "./net-wisp.ts";
 
@@ -88,7 +89,7 @@ export type DiskSpec = FileDiskSpec | HttpDiskSpec | DataDiskSpec;
 export interface NetSpec extends SpecCommon {
 	kind: "net";
 	backend:
-		| { kind: "direct" }
+		| { kind: "direct"; egress?: EgressPolicy } // default "public": no private, loopback or metadata addresses (net-egress.ts)
 		| {
 			kind: "wisp"; servers: string | string[]; headers?: Record<string, string>;
 			/** Plain HTTP to these host names is answered with fetch() from these base URLs (net-fetch.ts fetchRoutes()). */
