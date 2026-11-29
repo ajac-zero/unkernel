@@ -455,10 +455,10 @@ const mtu = opt("net-mtu");
 const useNet = !flag("no-net");
 // With --worker the network crosses as a spec.
 const netSpec: NetSpec | undefined = useNet && worker
-	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined }
+	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct", egress: "open" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined }
 	: undefined;
 const net = !useNet || worker ? undefined : new NetStack({
-	backend: wisp ? wispBackend(wisp, { log }) : directBackend(),
+	backend: wisp ? wispBackend(wisp, { log }) : directBackend({ egress: "open" }), // a local tool: the guest reaches what you can
 	hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined, log,
 });
 

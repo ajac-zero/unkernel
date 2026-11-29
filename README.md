@@ -355,7 +355,9 @@ disk (labelled `kwdata`) is attached: then each distro keeps them in
 ```js
 import { createKernel, directBackend, wispBackend } from "unkernel";
 
-await createKernel({ net: directBackend() });                       // Node: host sockets
+await createKernel({ net: directBackend() });                       // Node: host sockets, public addresses only
+await createKernel({ net: directBackend({ egress: { hosts: ["registry.npmjs.org"], ports: [443] } }) }); // allowlist
+await createKernel({ net: directBackend({ egress: "open" }) });     // no checks: the guest reaches what this process can
 await createKernel({ net: wispBackend("wss://wisp.example/") });    // anywhere: your Wisp proxy
 ```
 

@@ -176,7 +176,7 @@ test("UDP through the direct backend: an echo via the gateway, port unreachable 
 	srv.on("message", (m, rinfo) => srv.send(m, rinfo.port, rinfo.address));
 	await new Promise<void>((r) => srv.bind(0, "127.0.0.1", r));
 	const port = srv.address().port;
-	const b = directBackend();
+	const b = directBackend({ egress: "open" });
 	const { stack, out } = mkStack(b);
 	const gw = ip4("10.0.2.2");
 	const big = new Uint8Array(4000).map((_, i) => i & 255); // more than an MTU: one frame to the guest
@@ -322,7 +322,7 @@ test("ping in flight through the backend is capped", async () => {
 });
 
 test("TCP to a refused port gets RST; unknown segment gets RST", async () => {
-	const { stack, out } = mkStack(directBackend());
+	const { stack, out } = mkStack(directBackend({ egress: "open" }));
 	const srv = createServer();
 	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
 	const port = (srv.address() as AddressInfo).port;
@@ -338,7 +338,7 @@ test("TCP to a refused port gets RST; unknown segment gets RST", async () => {
 });
 
 test("TCP echo through the direct backend: handshake, data both ways, close", async () => {
-	await echoTest(directBackend());
+	await echoTest(directBackend({ egress: "open" }));
 });
 
 test("TCP retransmits unacknowledged data after the RTO and respects the guest window", async () => {
