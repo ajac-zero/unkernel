@@ -358,15 +358,29 @@ import { createKernel, directBackend, wispBackend } from "unkernel";
 await createKernel({ net: directBackend() });                       // Node: host sockets, public addresses only
 await createKernel({ net: directBackend({ egress: { hosts: ["registry.npmjs.org"], ports: [443] } }) }); // allowlist
 await createKernel({ net: directBackend({ egress: "open" }) });     // no checks: the guest reaches what this process can
-await createKernel({ net: wispBackend("wss://wisp.example/") });    // anywhere: your Wisp proxy
+await createKernel({ net: wispBackend("wss://wisp.example/") });    // Node: checked IPs through your Wisp proxy
 ```
 
 Networking is off unless you pass `net`. Any object with `connect` and
 `lookup` methods can carry the guest's TCP and DNS (and with a `udp`
-method its UDP), so you can write your own backend. Wisp carries no DNS and
-no half-close ([Known limits](#-known-limits)); `wispBackend(servers, {
-lookup })` takes a resolver of your own, such as DNS over HTTPS, for real
-addresses.
+method its UDP), so you can write your own backend. Direct and Wisp backends
+use public-only egress by default and accept the same `egress` allowlist.
+Node resolves Wisp destinations locally and sends checked IPs to the proxy.
+Universal/browser Wisp requires a trusted `lookup` resolver; names fail closed
+without one. Legacy proxy-side DNS requires explicit `egress: "open"`.
+
+Backends accept `limits: { connections: 64, bytes: 16777216, intervalMs: 1000 }`
+(the defaults). TCP and UDP share the connection cap, including pending
+connections, and the payload quota counts both directions. Excess traffic
+closes the flow; it is not buffered for later. DNS also has a concurrency cap.
+Wisp's queued TCP payload is bounded to 1 MiB per stream.
+
+Node's `fetchRoutes(inner, routes, { egress, limits })` uses a pinned HTTP/TLS
+transport and rechecks each redirect (at most ten). Universal/browser string
+routes require trusted `lookup` and `request(url, checkedIp, init)` adapters;
+the request adapter must pin the socket and disable automatic redirects.
+Without these adapters they fail closed. Function routes run trusted host
+code and are responsible for any network access they perform.
 
 ### Add disks
 

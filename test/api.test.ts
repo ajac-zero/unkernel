@@ -19,8 +19,8 @@
 // suite marked "one kernel" boots once and runs its tests in order on it.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { openSync, closeSync, ftruncateSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { availableParallelism, tmpdir } from "node:os";
@@ -613,7 +613,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 	test("worker mode: Wisp from a net spec reaches a local Wisp server", async (t) => {
 		const { withWisp } = await import("./net-helpers.ts");
 		await withWisp(async (_b, seen, url) => {
-			const vm = await boot(t, { worker: true, log: () => {}, net: { kind: "net", backend: { kind: "wisp", servers: [url] } } });
+			const vm = await boot(t, { worker: true, log: () => {}, net: { kind: "net", backend: { kind: "wisp", servers: [url], egress: "open" } } });
 			const { s, waitFor } = screen(vm);
 			await waitFor(PROMPT);
 			const at = s.text.length;
@@ -2126,6 +2126,32 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		await r.close();
 		assert.deepEqual(await r.ended, { type: "closed" });
 		await until("a closed attached session's shell exits", async () => !(await alive(vm3, d.pid)));
+	});
+
+	for (const worker of [false, true]) test(`persistent /workspace stays external to snapshots and restores live host contents (${worker ? "worker" : "inline"})`, { skip: !kernelHasVsock && "requires kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-workspace-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const mounts = () => ({ "/workspace": nodeFs(dir) });
+		const vm = await boot(t, { log: () => {}, worker, mounts: mounts(), memoryMiB: 256 });
+		await vm.exec("sh", ["-c", "echo intact > /workspace/guest.txt"]);
+		const take = (stop: boolean) => worker
+			? vm.snapshot({ dropCaches: true, commit: async () => {}, ...(stop ? {} : { hold: async () => "continue" as const }) })
+			: vm.snapshot({ stop, dropCaches: true });
+		const before = sdk.encodeSnapshot(await take(false)).byteLength;
+		const fd = openSync(path.join(dir, "large.bin"), "w");
+		try { ftruncateSync(fd, 8.5 * 1024 ** 3); } finally { closeSync(fd); }
+		// Large nonzero content too: a mistaken content serializer cannot hide behind sparse zeros.
+		writeFileSync(path.join(dir, "payload.bin"), randomBytes(16 * 1024 ** 2));
+		assert.equal((await vm.exec("sh", ["-c", "stat -c %s /workspace/large.bin"])).stdout.trim(), String(8.5 * 1024 ** 3));
+		const encoded = sdk.encodeSnapshot(await take(true));
+		t.diagnostic(`encoded snapshot: ${before} bytes before workspace growth, ${encoded.byteLength} bytes after`);
+		assert.ok(encoded.byteLength < before + 4 * 1024 ** 2, "workspace growth must not inflate the snapshot");
+		writeFileSync(path.join(dir, "live.txt"), "host wrote while suspended\n");
+		const restored = await boot(t, { log: () => {}, worker, restore: sdk.decodeSnapshot(encoded), mounts: mounts() });
+		assert.equal((await restored.exec("cat", ["/workspace/guest.txt", "/workspace/live.txt"])).stdout, "intact\nhost wrote while suspended\n");
+		await restored.exec("sh", ["-c", "echo resumed >> /workspace/guest.txt"]);
+		assert.equal(readFileSync(path.join(dir, "guest.txt"), "utf8"), "intact\nresumed\n");
+		assert.equal(lstatSync(path.join(dir, "large.bin")).size, 8.5 * 1024 ** 3);
 	});
 
 	test("snapshot() with host file systems: the mounts and a process's open files on them survive; a file deleted on the host meanwhile answers ESTALE; refused without the mounts",

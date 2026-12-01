@@ -23,10 +23,10 @@
 // (lstat/O_NOFOLLOW guard only the final component); the 9p server closes
 // that by answering ESTALE for a fid whose directory it removed (9p.ts,
 // #invalidate), which it knows by inode number too, as a host that ignores
-// case has several names for one directory. Still not covered here: a swap the server cannot see,
-// i.e. one made on the host, or by the guest through a second mount of the
-// same `dir` (Node has no openat2 RESOLVE_BENEATH to resolve atomically
-// below `dir`).
+// case has several names for one directory. On Linux, every operation additionally walks ancestors using
+// O_DIRECTORY | O_NOFOLLOW descriptors and operates through /proc/self/fd,
+// closing symlink swaps by the host or another mount too. Other platforms
+// still require trusted host writers and no overlapping writable mounts.
 //
 // Owners: every file shows uid and gid 1000 (FS_DEFAULT_OWNER: the distro
 // images' user, the guest's default), and chown is accepted and ignored,
@@ -37,6 +37,7 @@
 // that are not UTF-8 are left out of listings (the guest could not name
 // them).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, realpathSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
@@ -209,15 +210,18 @@ async function openRegular(p: string, flags: number, mode?: number): Promise<FsF
 
 /** A host directory as an Fs (see the top of this file). Mount it with { readOnly: true } to refuse changes. */
 export function nodeFs(dir: string): Fs {
-	const root = path.resolve(dir);
+	const root = realpathSync(dir);
+	const anchored = new AsyncLocalStorage<Map<string, string>>();
 	const lock = swapLockOf(root);
+	const swap = <T>(fn: () => Promise<T>) => process.platform === "linux" ? fn() : lock.swap(fn);
+	const exclusive = <T>(fn: () => Promise<T>) => process.platform === "linux" ? fn() : lock.alone(fn);
 	const real = (p: string): string => {
 		if (!p.startsWith("/") || p.includes("\0") || p.split("/").some((c) => c === ".." || c === ".")) throw new FsError("EINVAL", `bad path ${JSON.stringify(p)}`);
 		// On Windows a guest's name may hold what the host reads as a separator, a drive or a stream.
 		if (WINDOWS && /[\\:]/.test(p)) throw new FsError("EINVAL", `bad path ${JSON.stringify(p)}`);
-		return p === "/" ? root : root + p;
+		return anchored.getStore()?.get(p) ?? (p === "/" ? root : root + p);
 	};
-	return {
+	const impl: Fs = {
 		async getattr(p) {
 			return attrOf(await lstat(real(p)));
 		},
@@ -259,13 +263,13 @@ export function nodeFs(dir: string): Fs {
 			await fsp.mkdir(real(p), { mode });
 		},
 		async symlink(p, target) {
-			await lock.swap(() => fsp.symlink(target, real(p)));
+			await swap(() => fsp.symlink(target, real(p)));
 		},
 		async remove(p, isDir) {
-			await lock.swap(() => (isDir ? fsp.rmdir(real(p)) : fsp.unlink(real(p))));
+			await swap(() => (isDir ? fsp.rmdir(real(p)) : fsp.unlink(real(p))));
 		},
 		async rename(from, to) {
-			await lock.swap(() => fsp.rename(real(from), real(to)));
+			await swap(() => fsp.rename(real(from), real(to)));
 		},
 		async link(target, p) {
 			// A hard link names a file for good, so neither path may lead outside this directory: every
@@ -273,10 +277,10 @@ export function nodeFs(dir: string): Fs {
 			// regular file (link(2) follows a symlink in the source on Darwin). The guest cannot swap one in meanwhile
 			// (SwapLock: no rename, remove or symlink runs), and a swap by the host between the calls is
 			// undone: the new name must be the file that was checked.
-			await lock.alone(async () => {
+			await exclusive(async () => {
 				const from = real(target), to = real(p);
-				await realParents(root, from, target);
-				await realParents(root, to, p);
+				if (process.platform !== "linux") await realParents(root, from, target);
+				if (process.platform !== "linux") await realParents(root, to, p);
 				const want = await lstat(from);
 				if (!want.isFile()) throw new FsError("EPERM", `a hard link to something that is not a regular file: ${target}`);
 				await fsp.link(from, to);
@@ -297,21 +301,64 @@ export function nodeFs(dir: string): Fs {
 					await fsp.lutimes(rp, (attr.atimeMs ?? st.atimeMs) / 1000, (attr.mtimeMs ?? st.mtimeMs) / 1000);
 				return;
 			}
-			if (attr.size !== undefined) {
-				const f = await openRegular(rp, O_WRONLY);
+			if (process.platform === "linux" && attr.size === undefined) {
+				// O_PATH pins even a mode-000 file; ownership permits chmod without read access.
+				const fh = await fsp.open(rp, 0x200000 /* O_PATH */ | O_NOFOLLOW);
 				try {
-					await f.setattr!({ size: attr.size });
-				} finally {
-					await f.close!();
-				}
+					if ((await fh.stat()).isSymbolicLink()) throw new FsError("ESTALE", "the file became a symlink");
+					const pinned = `/proc/self/fd/${fh.fd}`;
+					if (attr.mode !== undefined) await fsp.chmod(pinned, attr.mode);
+					if (attr.atimeMs !== undefined || attr.mtimeMs !== undefined)
+						await fsp.utimes(pinned, (attr.atimeMs ?? st.atimeMs) / 1000, (attr.mtimeMs ?? st.mtimeMs) / 1000);
+				} finally { await fh.close(); }
+				return;
 			}
-			if (attr.mode !== undefined) await fsp.chmod(rp, attr.mode);
-			if (attr.atimeMs !== undefined || attr.mtimeMs !== undefined)
-				await fsp.utimes(rp, (attr.atimeMs ?? st.atimeMs) / 1000, (attr.mtimeMs ?? st.mtimeMs) / 1000);
+			const fh = await fsp.open(rp, (attr.size !== undefined ? O_WRONLY : O_RDONLY) | O_NOFOLLOW | O_NONBLOCK);
+			try {
+				if (attr.size !== undefined) await fh.truncate(attr.size);
+				if (attr.mode !== undefined) await fh.chmod(attr.mode);
+				if (attr.atimeMs !== undefined || attr.mtimeMs !== undefined)
+					await fh.utimes((attr.atimeMs ?? st.atimeMs) / 1000, (attr.mtimeMs ?? st.mtimeMs) / 1000);
+			} finally { await fh.close(); }
 		},
 		async statfs(): Promise<FsStatFs> {
 			const s = await fsp.statfs(root);
 			return { bsize: s.bsize, blocks: s.blocks, bfree: s.bfree, bavail: s.bavail, files: s.files, ffree: s.ffree };
 		},
 	};
+	if (process.platform !== "linux") return impl;
+	// Descriptor-relative walks prevent directory symlink swaps from redirecting operations.
+	const secure = {} as Fs;
+	for (const [method, fn] of Object.entries(impl)) {
+		(secure as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+			const run = async () => {
+				const handles: fsp.FileHandle[] = [];
+				const paths = new Map<string, string>();
+				try {
+					const count = method === "rename" || method === "link" ? 2 : method === "statfs" ? 0 : 1;
+					for (let i = 0; i < count; i++) {
+						const p = args[i] as string;
+						real(p);
+						const parts = p.split("/").filter(Boolean);
+						let fh = await fsp.open(root, O_RDONLY | constants.O_DIRECTORY | O_NOFOLLOW);
+						handles.push(fh);
+						const parents = method === "readdir" ? parts : parts.slice(0, -1);
+						for (const name of parents) {
+							try {
+								fh = await fsp.open(`/proc/self/fd/${fh.fd}/${name}`, O_RDONLY | constants.O_DIRECTORY | O_NOFOLLOW);
+							} catch (e) {
+								if (["ENOTDIR", "ELOOP"].includes((e as NodeJS.ErrnoException).code ?? "")) throw new FsError("ESTALE", "a parent is a symlink");
+								throw e;
+							}
+							handles.push(fh);
+						}
+						paths.set(p, `/proc/self/fd/${fh.fd}/` + (method === "readdir" ? "" : parts.at(-1) ?? ""));
+					}
+					return await anchored.run(paths, () => fn(...args));
+				} finally { await Promise.all(handles.map((h) => h.close())); }
+			};
+			return method === "link" ? lock.alone(run) : lock.swap(run);
+		};
+	}
+	return secure;
 }

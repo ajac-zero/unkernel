@@ -1779,10 +1779,11 @@ parts that are easy to get wrong.
   is kept if public or in `cidrs`, and a connect needs a listed port and an
   address in `cidrs` or answered for a listed name in the last 10 minutes
   (a public address another name shares passes too). `"open"` is no check
-  (the CLI uses it, `hostLoopback` with it reaches the host). Not covered:
-  `wispBackend()` (its server resolves names), `fetchRoutes()` (the host's
-  `fetch()` follows the configured base's redirects), and the host's own
-  firewall (this is not one). `test/net-egress.test.ts` boots guests.
+  (the CLI uses it, `hostLoopback` with it reaches the host). Wisp also uses this policy with locally resolved, pinned addresses.
+  Node fetch routes pin HTTP/TLS sockets and check every redirect. Browser
+  string routes require trusted resolver and pinned request adapters and
+  fail closed without them. Function routes and configured proxy endpoints
+  are trusted host code/configuration. This does not replace a host firewall. `test/net-egress.test.ts` boots guests.
 - `wispBackend()` multiplexes connections and UDP flows (stream type 2,
   one DATA packet per datagram, no credit; dropped while the WebSocket
   buffers more than 1 MiB) over one WebSocket to a Wisp v1 server. The
@@ -1797,7 +1798,7 @@ parts that are easy to get wrong.
   `http://localhost` for the dev server) and answers anything else,
   including no Origin, with 404. It does not carry UDP, so the page's
   guest has none beyond DHCP and DNS.
-- Wisp has no DNS, so the guest gets stable fake addresses from
+- Under explicit `egress: "open"`, Wisp has no DNS, so the guest gets stable fake addresses from
   198.18.0.0/15 and a bad name fails at connect time. The table holds
   2^17 - 1 names and, when full, gives the least recently used name's
   address (by lookup or connect) to the new one. The `lookup` option

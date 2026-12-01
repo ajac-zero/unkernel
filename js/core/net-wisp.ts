@@ -13,7 +13,7 @@
 // of TCP streams; UDP streams have none).
 //
 // What the guest can see, compared with real sockets:
-//   * Wisp has no DNS. lookup() hands out stable fake addresses from
+//   * With explicit egress: "open" and no resolver, lookup() hands out fake addresses from
 //     198.18.0.0/15 and connect() maps them back to the name, so the server
 //     resolves it. Every name "resolves"; a bad one fails at connect time.
 //     The table keeps the most recently used names. The `lookup` option
@@ -30,7 +30,12 @@
 
 import { UDP_QUEUE, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramSocket } from "./net.ts";
 
+import { egressBackend, parseIp, type EgressPolicy } from "./net-egress.ts";
+import { limitedBackend, type NetworkLimits } from "./net-limits.ts";
+
 export interface WispBackendOptions {
+	egress?: EgressPolicy;
+	limits?: NetworkLimits;
 	log?: (msg: string) => void;
 	/**
 	 * Extra handshake headers, e.g. `{ Origin: "http://localhost" }`. Only
@@ -103,7 +108,7 @@ interface Stream {
  *   content (the guest's TLS is end to end). A ws:// server is blocked as
  *   mixed content on an https page.
  */
-export function wispBackend(url: string | readonly string[], opts: WispBackendOptions = {}): WispBackend {
+function rawWispBackend(url: string | readonly string[], opts: WispBackendOptions = {}): WispBackend {
 	const urls = typeof url === "string" ? [url] : [...url];
 	const log = opts.log ?? (() => {});
 	// Node's WebSocket takes { protocols, headers } as its second argument.
@@ -263,6 +268,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 			return {
 				write(u8) {
 					if (st.done) return;
+					if (st.outBytes + u8.length > UDP_WS_HIGH) { drop(id, st); ev.onClose(new Error("wisp send buffer limit")); return; }
 					st.out.push(u8.slice());
 					st.outBytes += u8.length;
 					if (!st.scheduled) { st.scheduled = true; queueMicrotask(st.pump); }
@@ -285,13 +291,13 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 					if (st.done) return;
 					// No credit on UDP streams: drop when the WebSocket is backed up, as a NAT would.
 					if (st.open && ws) { if (ws.bufferedAmount < UDP_WS_HIGH) ws.send(packet(0x02, id, data)); }
-					else if (st.out.length < UDP_QUEUE) st.out.push(data);
+					else if (st.out.length < UDP_QUEUE) st.out.push(data.slice());
 				},
 				close() { drop(id, st); },
 			};
 		},
 		lookup(name) {
-			if (isIPv4(name)) return Promise.resolve([name]);
+			if (parseIp(name)) return Promise.resolve([name]);
 			if (opts.lookup) return opts.lookup(name);
 			let ip = nameToIp.get(name);
 			if (ip !== undefined) touch(name, ip);
@@ -314,4 +320,16 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 			if (!ws) for (const s of connecting) s.close();
 		},
 	};
+}
+
+/** Resolve locally and send only checked IPs. Proxy endpoints are trusted host configuration. */
+export function wispBackend(url: string | readonly string[], opts: WispBackendOptions = {}): WispBackend {
+	const policy = opts.egress ?? "public";
+	if (policy === "open") return limitedBackend(rawWispBackend(url, opts), opts.limits) as WispBackend;
+	const raw = rawWispBackend(url, { ...opts, lookup: async (name) => {
+		if (parseIp(name)) return [name];
+		if (!opts.lookup) throw new Error("secure Wisp requires a trusted DNS resolver");
+		return opts.lookup(name);
+	} });
+	return limitedBackend(egressBackend(raw, policy, opts.log), opts.limits) as WispBackend;
 }

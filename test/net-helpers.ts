@@ -206,7 +206,7 @@ export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; pac
 	});
 	await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
 	const url = `ws://127.0.0.1:${(http.address() as AddressInfo).port}/`;
-	const b = wispBackend(url);
+	const b = wispBackend(url, { egress: "open" });
 	try {
 		await fn(b, seen, url);
 	} finally {

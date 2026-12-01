@@ -119,8 +119,8 @@ const LEARN_TTL_MS = 10 * 60_000, LEARN_MAX = 4096;
  * Wrap `inner` so that its lookups, TCP connections, UDP flows and pings
  * obey `policy`. A refused connection or flow fails like a refused connect
  * (RST, ICMP port unreachable) and a refused name is NXDOMAIN. `inner` must
- * connect to the address it is given: directBackend() does, wispBackend()
- * hands names to its server, which this cannot check.
+ * connect to the address it is given. Direct and secure Wisp backends do so;
+ * proxy-side DNS is available only under explicit open policy.
  */
 export function egressBackend(inner: NetBackend, policy: EgressPolicy, log?: (msg: string) => void): NetBackend {
 	if (policy === "open") return inner;

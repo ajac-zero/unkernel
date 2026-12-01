@@ -9,12 +9,16 @@ import { CowDisk } from "../core/block.ts";
 import { FileBase, FileDisk } from "./disk.ts";
 import { directBackend } from "./net.ts";
 
+import { lookup, pinnedRequest, wispBackend } from "./net-routes.ts";
+
 export const nodeDevices: DeviceRegistry = extendDevices(coreDevices, {
+	fetchOptions: { lookup, request: pinnedRequest },
 	disks: {
 		file: (spec: FileDiskSpec, ctx: DeviceContext) =>
 			spec.snapshot && !spec.readOnly ? new CowDisk(new FileBase(spec.path), { log: ctx.log }) : new FileDisk(spec.path, { readOnly: spec.readOnly }),
 	},
 	backends: {
-		direct: (spec: Extract<NetBackendSpec, { kind: "direct" }>, ctx: DeviceContext) => directBackend({ egress: spec.egress, log: ctx.log }),
+	wisp: (spec: Extract<NetBackendSpec, { kind: "wisp" }>, ctx: DeviceContext) => wispBackend(spec.servers, { headers: spec.headers, egress: spec.egress, limits: spec.limits, log: ctx.log }),
+		direct: (spec: Extract<NetBackendSpec, { kind: "direct" }>, ctx: DeviceContext) => directBackend({ egress: spec.egress, limits: spec.limits, log: ctx.log }),
 	},
 });

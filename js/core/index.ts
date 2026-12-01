@@ -72,3 +72,6 @@ export { DistroDisk, probeDistro } from "./distro.ts";
 export type { DistroIndex, DistroIndexEntry, DistroInfo, DistroSource } from "./distro.ts";
 export { DEVICE_SPEC_VERSION, isDiskSpec, isNetSpec } from "./devices.ts";
 export type { DataDiskSpec, DiskSpec, DiskState, FileDiskSpec, HttpDiskSpec, NetBackendSpec, NetSpec, SkippedDisk } from "./devices.ts";
+
+export { limitedBackend } from "./net-limits.ts";
+export type { NetworkLimits } from "./net-limits.ts";
