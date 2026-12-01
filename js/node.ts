@@ -29,6 +29,7 @@ export type { FetchDistroOptions, FetchDistroProgress } from "./node/distro-fetc
 export type { OpenDiskOptions } from "./node/disk.ts";
 export { nodeFs } from "./node/nodefs.ts";
 export { serveWasiPrograms } from "./node/wasi.ts";
+export { fetchRoutes, wispBackend } from "./node/net-routes.ts";
 export { directBackend } from "./node/net.ts";
 
 /**

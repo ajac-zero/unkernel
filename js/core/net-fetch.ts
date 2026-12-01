@@ -21,10 +21,18 @@
 
 import type { NetBackend, NetConnection, NetConnectionEvents, NetDatagramEvents, NetDatagramSocket } from "./net.ts";
 
-/** A base URL (prefix rewrite) or a handler. */
+import { egressBackend, parseIp, type EgressPolicy } from "./net-egress.ts";
+import { limitedBackend, type NetworkLimits } from "./net-limits.ts";
+
+/** A base URL (prefix rewrite) or a trusted host handler. */
 export type FetchRoute = string | ((req: Request) => Response | Promise<Response>);
 
 export interface FetchRoutesOptions {
+	egress?: EgressPolicy;
+	limits?: NetworkLimits;
+	lookup?: (name: string) => Promise<string[]>;
+	/** Trusted transport: connect only to ip, preserve URL Host/TLS identity, never follow redirects. */
+	request?: (url: URL, ip: string, init: RequestInit) => Promise<Response>;
 	log?: (msg: string) => void;
 }
 
@@ -98,7 +106,7 @@ function parseHead(head: string): Req {
  * connections are refused) so that plain HTTP to the host names of
  * `routes` is answered with fetch().
  */
-export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string, FetchRoute>, opts: FetchRoutesOptions = {}): FetchRoutesBackend {
+function rawFetchRoutes(inner: NetBackend | undefined, routes: Record<string, FetchRoute>, opts: FetchRoutesOptions = {}): FetchRoutesBackend {
 	const log = opts.log;
 	const byName = new Map<string, { name: string; ip: string; route: FetchRoute }>();
 	const byIp = new Map<string, { name: string; ip: string; route: FetchRoute }>();
@@ -118,7 +126,7 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			return Promise.resolve(route(new Request(`http://${host}${req.path}`, { method: req.method, headers, signal })));
 		}
 		const headers: [string, string][] = req.headers.filter(([k]) => FORWARD_HEADERS.includes(k));
-		return fetch(route.replace(/\/+$/, "") + req.path, { method: req.method, headers, signal });
+		return checkedFetch(route.replace(/\/+$/, "") + req.path, { method: req.method, headers, signal }, opts);
 	}
 
 	function serve(host: string, route: FetchRoute, ev: NetConnectionEvents): NetConnection {
@@ -147,12 +155,14 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 
 		function parse(): void {
 			while (!closing) {
+				if (queue.length >= 64) { finish(new Error("HTTP pipeline limit")); return; }
 				text = text.replace(/^(\r\n)+/, "");
 				const i = text.indexOf("\r\n\r\n");
 				if (i < 0) {
 					if (text.length > MAX_HEAD) { queue.push({ method: "GET", path: "/", headers: [], close: true, status: 431 }); closing = true; }
 					break;
 				}
+				if (i > MAX_HEAD) { queue.push({ method: "GET", path: "/", headers: [], close: true, status: 431 }); closing = true; break; }
 				const req = parseHead(text.slice(0, i));
 				text = text.slice(i + 4);
 				queue.push(req);
@@ -300,4 +310,34 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			inner?.close?.();
 		},
 	};
+}
+
+/** Fetch with a fresh policy check and pinned transport on every redirect hop. */
+export async function checkedFetch(input: string, init: RequestInit, opts: FetchRoutesOptions): Promise<Response> {
+	const policy = opts.egress ?? "public";
+	let url = new URL(input);
+	for (let hop = 0; hop <= 10; hop++) {
+		if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("egress: invalid URL");
+		let selected = "";
+		const guard = egressBackend({
+			lookup: opts.lookup ?? (async () => { throw new Error("secure fetch requires a trusted DNS resolver"); }),
+			connect(addr) { selected = addr.host; return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 }; },
+		}, policy);
+		const host = url.hostname.replace(/^\[|\]$/g, "");
+		const ip = parseIp(host) ? host : (await guard.lookup(host))[0]!;
+		guard.connect({ host: ip, port: Number(url.port || (url.protocol === "https:" ? 443 : 80)) }, { onConnect() {}, onData() {}, onEnd() {}, onDrain() {}, onClose() {} });
+		if (!selected) throw new Error("egress policy");
+		if (!opts.request && policy !== "open") throw new Error("secure fetch requires a pinned request transport");
+		const res = await (opts.request ? opts.request(url, selected, { ...init, redirect: "manual" }) : fetch(url, { ...init, redirect: "manual" }));
+		if (![301, 302, 303, 307, 308].includes(res.status)) return res;
+		const location = res.headers.get("location");
+		await res.body?.cancel();
+		if (!location) throw new Error("redirect without location");
+		url = new URL(location, url);
+	}
+	throw new Error("too many redirects");
+}
+
+export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string, FetchRoute>, opts: FetchRoutesOptions = {}): FetchRoutesBackend {
+	return limitedBackend(rawFetchRoutes(inner, routes, opts), opts.limits) as FetchRoutesBackend;
 }

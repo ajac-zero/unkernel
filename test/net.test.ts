@@ -10,11 +10,13 @@ import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import dgram from "node:dgram";
 import { NetStack, UDP_IDLE_MS, ip4, ip4str, type NetBackend, type NetConnectionEvents, type NetDatagramEvents } from "../js/core/net.ts";
-import { wispBackend } from "../js/core/net-wisp.ts";
+import { wispBackend as secureWispBackend, type WispBackendOptions } from "../js/core/net-wisp.ts";
 import { fetchRoutes } from "../js/core/net-fetch.ts";
 import { directBackend } from "../js/node/net.ts";
 import { acceptWebSocket } from "./ws-server.ts";
 import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, tcp, udp, until, withWisp } from "./net-helpers.ts";
+
+const wispBackend = (url: string | readonly string[], opts: WispBackendOptions = {}) => secureWispBackend(url, { egress: "open", ...opts });
 
 test("ARP for the gateway, none for the guest's own address", () => {
 	const { stack, out } = mkStack({});
@@ -171,13 +173,15 @@ test("UDP flows: idle ones expire, the least recently used goes past the limit",
 	stack.close();
 });
 
-test("UDP through the direct backend: an echo via the gateway, port unreachable from a closed port", async () => {
+test("UDP through the direct backend: an echo via the gateway, port unreachable from a closed port", async (t) => {
+	t.after(() => { try { srv.close(); } catch {} });
 	const srv = dgram.createSocket("udp4");
 	srv.on("message", (m, rinfo) => srv.send(m, rinfo.port, rinfo.address));
 	await new Promise<void>((r) => srv.bind(0, "127.0.0.1", r));
 	const port = srv.address().port;
 	const b = directBackend({ egress: "open" });
 	const { stack, out } = mkStack(b);
+	t.after(() => { stack.close(); b.close?.(); });
 	const gw = ip4("10.0.2.2");
 	const big = new Uint8Array(4000).map((_, i) => i & 255); // more than an MTU: one frame to the guest
 	stack.send(udp(5353, gw, port, new TextEncoder().encode("hello")));
@@ -250,7 +254,7 @@ test("fetchRoutes: TCP to a routed name on another port goes to the inner backen
 	const fr = fetchRoutes(backend as NetBackend, { "mirror.test": "https://example.invalid/" });
 	const [routed] = await fr.lookup("mirror.test");
 	// By its routed address (what the guest connects to) and by name: the real host's https.
-	assert.equal(fr.connect({ host: routed!, port: 443 }, ev(open)), conn);
+	assert.ok(fr.connect({ host: routed!, port: 443 }, ev(open)));
 	fr.connect({ host: "Mirror.Test", port: 8443 }, ev(open));
 	fr.connect({ host: "1.1.1.1", port: 443 }, ev(open));
 	assert.deepEqual(asked, ["mirror.test:443", "mirror.test:8443", "1.1.1.1:443"]);
@@ -391,7 +395,7 @@ test("Wisp backend: fake DNS, flow-controlled writes, clean and refused closes",
 });
 
 test("Wisp backend: the fake address table evicts the least recently used name; a lookup option replaces it", async () => {
-	const b = wispBackend("ws://127.0.0.1:1/");
+	const b = wispBackend("ws://127.0.0.1:1/", { egress: "open" });
 	const [first] = await b.lookup("n0.test");
 	const [second] = await b.lookup("n1.test");
 	for (let i = 2; i < (1 << 17) - 1; i++) await b.lookup(`n${i}.test`);   // the table is full

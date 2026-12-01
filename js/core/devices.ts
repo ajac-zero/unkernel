@@ -30,6 +30,8 @@ import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats 
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend } from "./net.ts";
 import type { EgressPolicy } from "./net-egress.ts";
+import type { NetworkLimits } from "./net-limits.ts";
+import type { FetchRoutesOptions } from "./net-fetch.ts";
 import { fetchRoutes } from "./net-fetch.ts";
 import { wispBackend } from "./net-wisp.ts";
 
@@ -89,9 +91,9 @@ export type DiskSpec = FileDiskSpec | HttpDiskSpec | DataDiskSpec;
 export interface NetSpec extends SpecCommon {
 	kind: "net";
 	backend:
-		| { kind: "direct"; egress?: EgressPolicy } // default "public": no private, loopback or metadata addresses (net-egress.ts)
+		| { kind: "direct"; egress?: EgressPolicy; limits?: NetworkLimits } // default "public": no private, loopback or metadata addresses (net-egress.ts)
 		| {
-			kind: "wisp"; servers: string | string[]; headers?: Record<string, string>;
+			kind: "wisp"; egress?: EgressPolicy; limits?: NetworkLimits; servers: string | string[]; headers?: Record<string, string>;
 			/** Plain HTTP to these host names is answered with fetch() from these base URLs (net-fetch.ts fetchRoutes()). */
 			routes?: Record<string, string>;
 		};
@@ -115,6 +117,7 @@ export interface DeviceContext {
 }
 
 export interface DeviceRegistry {
+	fetchOptions?: FetchRoutesOptions;
 	disks: Record<string, (spec: never, ctx: DeviceContext) => Promise<BlockDevice> | BlockDevice>;
 	backends: Record<string, (spec: never, ctx: DeviceContext) => NetBackend>;
 }
@@ -130,13 +133,13 @@ export const coreDevices: DeviceRegistry = {
 	},
 	backends: {
 		wisp: (spec: Extract<NetBackendSpec, { kind: "wisp" }>, ctx: DeviceContext) =>
-			wispBackend(spec.servers, { headers: spec.headers, log: ctx.log }),
+			wispBackend(spec.servers, { headers: spec.headers, egress: spec.egress, limits: spec.limits, log: ctx.log }),
 	},
 };
 
 /** A registry with `more`'s kinds added to (or replacing) `base`'s. */
 export function extendDevices(base: DeviceRegistry, more: Partial<DeviceRegistry>): DeviceRegistry {
-	return { disks: { ...base.disks, ...more.disks }, backends: { ...base.backends, ...more.backends } };
+	return { fetchOptions: more.fetchOptions ?? base.fetchOptions, disks: { ...base.disks, ...more.disks }, backends: { ...base.backends, ...more.backends } };
 }
 
 const isPlain = (x: unknown): x is Record<string, unknown> =>
@@ -200,7 +203,7 @@ export function buildNet(spec: NetSpec, registry: DeviceRegistry | undefined, ct
 		if (!make) throw new BootError("support", `network backend "${spec.backend.kind}" is not available on this platform`);
 		const inner = make(spec.backend, { ...ctx, index: 0 });
 		const routes = spec.backend.kind === "wisp" ? spec.backend.routes : undefined;
-		const backend = routes && Object.keys(routes).length ? fetchRoutes(inner, routes, { log: ctx.log }) : inner;
+		const backend = routes && Object.keys(routes).length ? fetchRoutes(inner, routes, { ...registry?.fetchOptions, egress: spec.backend.egress, limits: spec.backend.limits, log: ctx.log }) : inner;
 		return new NetStack({ backend, hostLoopback: spec.hostLoopback, mtu: spec.mtu, mac: spec.mac, log: ctx.log });
 	} catch (e) {
 		if (!spec.optional) throw e;

@@ -13,10 +13,12 @@ import dns from "node:dns";
 import { UDP_QUEUE, type NetBackend } from "../core/net.ts";
 import { egressBackend, type EgressPolicy } from "../core/net-egress.ts";
 
+import { limitedBackend, type NetworkLimits } from "../core/net-limits.ts";
+
 const CONNECT_TIMEOUT_MS = 20000;
 
-export function directBackend(opts: { egress?: EgressPolicy; log?: (msg: string) => void } = {}): NetBackend {
-	return egressBackend(socketBackend(), opts.egress ?? "public", opts.log);
+export function directBackend(opts: { egress?: EgressPolicy; limits?: NetworkLimits; log?: (msg: string) => void } = {}): NetBackend {
+	return limitedBackend(egressBackend(socketBackend(), opts.egress ?? "public", opts.log), opts.limits);
 }
 
 function socketBackend(): NetBackend {
@@ -53,7 +55,7 @@ function socketBackend(): NetBackend {
 		// port and drops datagrams from anyone but the flow's remote, and an
 		// ICMP port unreachable from it surfaces as ECONNREFUSED.
 		udp({ host, port }, ev) {
-			const s = dgram.createSocket("udp4");
+			const s = dgram.createSocket(host.includes(":") ? "udp6" : "udp4");
 			let closed = false, ready = false;
 			const queue: Uint8Array[] = [];
 			const drop = () => {
@@ -92,7 +94,7 @@ function socketBackend(): NetBackend {
 		},
 		lookup(name) {
 			return new Promise((resolve, reject) => {
-				dns.lookup(name, { family: 4, all: true }, (err, addrs) => {
+				dns.lookup(name, { all: true }, (err, addrs) => {
 					if (err) reject(err);
 					else resolve(addrs.map((a) => a.address));
 				});

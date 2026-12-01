@@ -1176,3 +1176,35 @@ test("snapshot mount checks: each saved mount path given, read-only as saved; ot
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": { fs: tree, readOnly: true }, "/b": { fs: tree, readOnly: true } }, true))!, /\/a is not read-only/);
 	assert.equal(snapshotMountMismatch(undefined, []), null);
 });
+
+test("host workspace export snapshots contain only session metadata, reopen files and see live host writes", async (t) => {
+	const root = mkdtempSync(joinPath(tmpdir(), "unkernel-workspace-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	writeFileSync(joinPath(root, "held.txt"), "before");
+	writeFileSync(joinPath(root, "large.bin"), "");
+	const g = new GuestVsock(4100), host1 = hostFor(g), srv1 = serve9p(host1);
+	t.after(() => srv1.close());
+	const exp = srv1.add(nodeFs(root));
+	await g.connect();
+	const c = new Client(g);
+	await c.mount(exp.name);
+	const held = await c.open("held.txt", O_RDWR);
+	await c.open("large.bin");
+	await tick(5);
+	const small = JSON.stringify(srv1.saveExport(exp));
+	const { truncateSync } = await import("node:fs");
+	truncateSync(joinPath(root, "large.bin"), 8.5 * 1024 ** 3);
+	const large = JSON.stringify(srv1.saveExport(exp));
+	assert.ok(large.length < small.length + 1024, "workspace bytes must stay outside the export snapshot");
+	assert.ok(large.length < 16 * 1024);
+	writeFileSync(joinPath(root, "live.txt"), "host update");
+	const saved = JSON.parse(large), host2 = hostFor(g), srv2 = serve9p(host2);
+	t.after(() => srv2.close());
+	await srv2.restoreExport(nodeFs(root), {}, saved, host2.adopt(saved.conn));
+	assert.equal(dec.decode(await c.read(held, 0, 6)), "before");
+	await c.write(held, 6, "+after");
+	assert.equal(readFileSync(joinPath(root, "held.txt"), "utf8"), "before+after");
+	assert.equal(dec.decode(await c.read(await c.open("live.txt"), 0, 100)), "host update");
+	assert.equal(statSync(joinPath(root, "large.bin")).size, 8.5 * 1024 ** 3);
+	assert.equal(g.resets, 0);
+});
